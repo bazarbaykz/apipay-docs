@@ -76,7 +76,7 @@ curl -X PUT https://api.apipay.kz/api/v1/sandbox/state \
 | Счёт по номеру телефона | поле `simulate` в `POST /invoices` (`{"status": "pending"}` или `{"status": "error", "error_code": "client_not_found"}`) либо магический номер покупателя (ниже) |
 | QR-счёт | `simulate` в `POST /invoices/qr`: строка `paid`, `cancelled` или `expired` — сразу перевести счёт в статус; объект `{"status": "error", "error_code": "kaspi_error"}` — синхронный отказ теми же ответами, что в бою. Со `static: true` поле запрещено |
 | Статус счёта | `POST /invoices/{invoice}/simulate-status` — по таблице переходов ниже |
-| Отмена счёта | `simulate` в `POST /invoices/{id}/cancel`: `{"outcome": "cancelled"}` (по умолчанию), `rejected` (Kaspi отказал — счёт тихо возвращается в `pending` без вебхука) или `error` с `error_code` |
+| Отмена счёта | `simulate` в `POST /invoices/{id}/cancel`: `{"outcome": "cancelled"}` (по умолчанию), `rejected` (Kaspi отказал — счёт возвращается в `pending` с вебхуком `pending`, как в бою) или `error` с `error_code` |
 | Чек Kaspi по счёту | `POST /invoices/{id}/receipt/simulate` с `outcome`: `pending_then_ready` (по умолчанию — сначала `202`, затем `200`) или боевой отказ |
 | Возврат | `simulate` в `POST /invoices/{id}/refund`: `{"status": "completed" \| "failed" \| "uncertain", "error_code": …}`; разбор неизвестного исхода — `POST /invoices/{invoice}/refunds/{refund}/simulate-resolve`, снятие удержания — `POST /invoices/{invoice}/refunds/{refund}/simulate-release-hold` |
 | Ссылка покупателю «Возврат ApiPay» | `simulate` в `POST /qr-refunds/links` и в `execute` — исход денежного выполнения; шаги покупателя — `POST /qr-refunds/{id}/simulate` |
@@ -84,7 +84,7 @@ curl -X PUT https://api.apipay.kz/api/v1/sandbox/state \
 | Фискальный чек | `simulate` в `POST /receipts` |
 | Закрытие смены | `simulate` в `POST /cashbox/shifts/close` |
 | Подписка | `POST /subscriptions/{subscription}/simulate-billing`, `POST /subscriptions/{subscription}/simulate` |
-| Ссылка на оплату и печатный лист | `POST /static-qr/{id}/simulate` |
+| Ссылка на оплату (статический QR) | `POST /static-qr/{id}/simulate` |
 | Подпись вебхука | `POST /webhook-test` с `signature`: `valid`, `invalid` или `missing` |
 | Повтор доставки | `POST /webhook-logs/{id}/retry` |
 
@@ -114,7 +114,7 @@ curl -X PUT https://api.apipay.kz/api/v1/sandbox/state \
 | `pending` | `paid`, `cancelled`, `expired`, `error`, `qr_scanned` | исходы ожидания и скан QR |
 | `cancelled`, `expired` | `paid` | поздняя оплата |
 | `error` | `pending` | сверка нашла живой счёт — приходит вебхук `pending`, как в бою |
-| `cancelling` | `cancelled`, `pending`, `error` | исходы отмены; возврат в `pending` — без вебхука |
+| `cancelling` | `cancelled`, `pending`, `error` | исходы отмены; возврат в `pending` приходит вебхуком `pending` |
 | `paid` | `qr_scanned` | скан пришёл после оплаты |
 
 Пары нет в таблице — `400 invalid_status_transition` с `current_status` и `allowed_from`. `qr_scanned` статус не меняет и шлёт `invoice.qr_scanned`; у счёта не по QR — `400 not_qr_invoice`, повтор — `400 already_scanned`. При `status: error` можно задать `error_code` (по умолчанию `sandbox_simulated_error`) и `error_message`.
@@ -143,18 +143,18 @@ curl -X POST https://api.apipay.kz/api/v1/invoices/42/simulate-status \
 
 Событие, которое из текущего состояния не исполняется, — `409 qr_refund_simulation_not_applicable`, переход не выполнен.
 
-**Запасной путь возврата целиком:** возврат с `hold_for_buyer_confirmation: true` и `simulate: {"status": "failed", "error_code": "refund_requires_buyer_confirmation"}` → ваше приложение выпускает ссылку `POST /qr-refunds/links` с `invoice_id` и `source_refund_id` → `activated` → `identified`. После `qr_refund.completed` песочница, как бой, присылает второй сигнал: `invoice.refunded` со `status: completed` и другим `refund.id`, а у исходного возврата в `GET /invoices/{id}/refunds` появляется `successor_refund_id`. Подробнее — [Возвраты](refunds.md#запасной-путь-ссылка-покупателю).
+**Возврат со ссылкой покупателю целиком:** возврат с `hold_for_buyer_confirmation: true` и `simulate: {"status": "failed", "error_code": "refund_requires_buyer_confirmation"}` → ваше приложение выпускает ссылку `POST /qr-refunds/links` с `invoice_id` и `source_refund_id` → `activated` → `identified`. После `qr_refund.completed` песочница, как бой, присылает второй сигнал: `invoice.refunded` со `status: completed` и другим `refund.id`, а у исходного возврата в `GET /invoices/{id}/refunds` появляется `successor_refund_id`. Подробнее — [Возвраты](refunds.md#ссылка-покупателю-когда-kaspi-просит-подтверждения).
 
 ### Подписки
 
 - `POST /subscriptions/{subscription}/simulate-billing` с `outcome` — выставляет счёт подписки, не дожидаясь `next_billing_at`, и доводит его до исхода: `paid` → `subscription.payment_succeeded`; `expired`, `cancelled`, `error` → `subscription.payment_failed`; `payer_refused` → подписка отменяется (`subscription.cancelled`, `reason: payer_refused`); `payer_error` → отказ по номеру плательщика (`client_not_found`). Ответ `202`, исход приходит вебхуком. Неприменимо (календарный автоплатёж, нет оставшихся оплат, уже висит счёт) — `409 subscription_simulation_not_applicable`.
 - `POST /subscriptions/{subscription}/simulate` с `event`: `grace_expired` — льготный период закончился сейчас (`subscription.expired`); `busy_lock` — выставление подписки занято на `duration_seconds` (не больше 120), пропуск периода отвечает `409 subscription_busy`.
 
-### Ссылка на оплату и печатный лист — `POST /static-qr/{id}/simulate`
+### Ссылка на оплату (статический QR) — `POST /static-qr/{id}/simulate`
 
-Изображает покупателя на странице оплаты. `scanned` создаёт попытку оплаты — счёт, как при нажатии «Оплатить»: его `invoice.id` приходит в ответе, у счёта заполнен `static_qr_id`. `paid` и `cancelled` — последний открытый счёт ссылки или листа оплачен или отменён. Дальнейшие исходы попытки (истечение, поздняя оплата) играются `simulate-status` по её `invoice.id`. Ссылка или лист сейчас счёт не выставляют — `409 static_qr_unavailable`.
+Изображает покупателя на странице оплаты. `scanned` создаёт попытку оплаты — счёт, как при нажатии «Оплатить в Kaspi»: его `invoice.id` приходит в ответе, у счёта заполнен `static_qr_id`. `paid` и `cancelled` — последний открытый счёт ссылки оплачен или отменён. Дальнейшие исходы попытки (истечение, поздняя оплата) играются `simulate-status` по её `invoice.id`. Ссылка сейчас счёт не выставляет — `409 static_qr_unavailable`.
 
-Так воспроизводится вторая оплата одного заказа: попытка A `scanned` → `simulate-status` `expired` по A → снова `scanned` (попытка B) → `paid` по B → `simulate-status` `paid` по A. Ваш обработчик должен принять оплату B и распознать оплату A как вторые деньги (см. [Счета → Ссылка на оплату и печатный QR](invoices.md#ссылка-на-оплату-и-печатный-qr)).
+Так воспроизводится вторая оплата одного заказа: попытка A `scanned` → `simulate-status` `expired` по A → снова `scanned` (попытка B) → `paid` по B → `simulate-status` `paid` по A. Ваш обработчик должен принять оплату B и распознать оплату A как вторые деньги (см. [Счета и ссылки на оплату → Ссылка на оплату](invoices.md#ссылка-на-оплату-статический-qr)).
 
 ## Что в песочнице так же, как в бою
 

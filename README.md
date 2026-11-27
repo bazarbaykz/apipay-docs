@@ -3,8 +3,8 @@
 [![API Version](https://img.shields.io/badge/API-v2.1.0-blue.svg)](https://api.apipay.kz/api/v1)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**REST API for Kaspi Pay — invoices by phone number, payment QR codes, refunds,
-subscriptions, product catalog and fiscal receipts.**
+**REST API for Kaspi Pay — invoices by phone number, payment links (static QR), QR invoices
+for paying on the spot, refunds, subscriptions, product catalog and fiscal receipts.**
 
 ApiPay.kz is an independent service built on top of Kaspi Pay. It is not affiliated with
 Kaspi Bank; money goes straight to the merchant's own Kaspi account.

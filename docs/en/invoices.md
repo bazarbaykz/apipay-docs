@@ -1,6 +1,18 @@
-# Invoices
+# Invoices and payment links
 
 Invoices are the core of ApiPay.kz. Each invoice represents a payment request sent to a customer.
+
+## Which method to choose
+
+There are three ways to get paid. Their order and meaning are the same everywhere:
+
+| Situation | What to call | Why |
+|---|---|---|
+| You know the buyer's number | `POST /invoices` — an invoice by phone number | The invoice arrives in the buyer's Kaspi app |
+| There is no number, or the buyer is not paying this minute: a website, a messenger, an email | `POST /invoices/qr` with `static: true` — a payment link (static QR) | The link does not expire within minutes; the invoice is created when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi) |
+| The buyer is at the screen and pays now | `POST /invoices/qr` — a QR invoice | The QR lives less than three minutes: create it when «Оплатить» (Pay) is tapped, not on page load, and do not re-issue it in a loop on `expired` |
+
+An invoice by phone number lives for 24 hours. A QR invoice lives less than three minutes; the exact moment is in `qr_expires_at`. A payment link works until the deal is paid, the link is disabled, or the `expires_at` you set arrives.
 
 ## Create Invoice
 
@@ -84,6 +96,97 @@ Amount is calculated automatically from catalog item prices. Supports custom pri
 
 `201` with `status: processing` is not an error: the final status (`pending` or `error`) arrives via the `invoice.status_changed` webhook or `GET /invoices/{id}`. Do not re-create an invoice that is in `processing`. To guard against duplicates on retry, use the `external_order_id_idempotency` field: a repeat answers `409 duplicate_idempotency_key` with the id of the earlier invoice.
 
+## Payment link (static QR)
+
+There is no number, or the buyer is not paying this minute: a website, a messenger, an email. A static QR and a payment link are one deal page: the invoice appears when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi). The code can be shown or printed, the link can be sent. This is not the «Статичный QR» (static QR) sale type in Kaspi Pay: our QR leads to the page of a specific deal.
+
+> `openapi.yaml` and `llms.txt` sometimes call it a printed QR or a sheet («печатный QR», «лист» in Russian) and list it as a separate way to get paid — it is the same static QR (issued with `POST /static-qr`).
+
+### Create a link — `POST /invoices/qr` with `static: true`
+
+```bash
+curl -X POST https://api.apipay.kz/api/v1/invoices/qr \
+  -H "X-API-Key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "static": true,
+    "amount": 5000,
+    "description": "Order #123",
+    "external_order_id": "order_123",
+    "external_order_id_idempotency": "order_123"
+  }'
+```
+
+Response `201`:
+
+```json
+{
+  "static": true,
+  "static_qr_id": 77,
+  "payment_url": "https://qr.apipay.kz/…",
+  "status": "active",
+  "amount": "5000.00",
+  "external_order_id": "order_123",
+  "expires_at": null,
+  "is_sandbox": false
+}
+```
+
+- **`payment_url` is the payment link.** Send it to the buyer in a messenger or by email, or put it behind a button on your site. After payment the page shows «Оплачено» (Paid). The page also allows paying by phone number — except for a link with an amount in tiyn and a link with a cart and a discount: those are paid by QR only.
+- **There is no invoice at issue time.** `static_qr_id` is the link ID, not an invoice ID: do not pass it to `GET /invoices/{id}`. An invoice — a payment attempt — is created only when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi); opening the page and a messenger preview do not create an invoice. One link can have several attempts.
+- **The idempotency key is `external_order_id_idempotency`.** A repeat with the same key and the same data answers `409 idempotency_conflict` with `static_qr_id` and `payment_url` of the link already created — no second link. The same key with different data (amount, cart) — `409 idempotency_key_conflict`, no link in the response: take a new key. Without the key, a repeated request issues a second link.
+- `description` — up to 60 characters: the page allows paying by phone number, and an invoice by phone number has this limit. Longer — `422` at issue.
+- An active plan is required, otherwise `403 tariff_inactive`. The `simulate` field is not allowed with `static: true`.
+- `403 static_qr_disabled` — issuing payment links is switched off on the service right now; no link was created. Issue the same order via `POST /static-qr` (below); in that branch `payment_url` may come back `null` — then `print_url`, the address encoded in the QR code, leads the buyer to the page.
+- To disable a link — `DELETE /static-qr/{id}`: new openings show «inactive», invoices already created are not touched.
+
+### QR image and manual-entry code — `POST /static-qr`
+
+When you need a QR image (`qr_image_url`) or a manual-entry code (`short_code`) — to print on a contract, an invoice, a sticker, or to show on a screen — issue the order with this request **instead of** `static: true`. It is the same payment page: the response carries its `payment_url`, and that is what you send to the buyer. One order — one issue: a link and a static QR issued separately for the same order are two payment pages for one deal. For a link already issued, take the QR image from `GET /static-qr/{id}`.
+
+```bash
+curl -X POST https://api.apipay.kz/api/v1/static-qr \
+  -H "X-API-Key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "amount": 15000,
+    "description": "Contract #14",
+    "external_order_id": "deal_14"
+  }'
+```
+
+- The response carries: `qr_image_url` — the QR image, to print or show; `short_code` — the code for manual entry at `manual_url`; `print_url` — the address encoded in the QR code; `payment_url` — the payment link for the same deal.
+- `payment_url` comes back `null` only if issuing payment links is switched off on the service: then `print_url` leads the buyer to the page.
+- Kaspi is not called at issue: the invoice is created the same way as with a link — when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi). The money and the webhook reach you as usual.
+- Anything that would make the payment unworkable (no `cart_items` for an organization with a catalog, someone else's catalog item, an ambiguous cashier, a description that is too long) is rejected **at issue**. An issued code cannot be changed — only `DELETE /static-qr/{id}` and a new issue.
+
+| Field | Meaning |
+|---|---|
+| `single_use` | `true` by default — one deal: after payment the page shows «Оплачено» (Paid). The rules in this section about attempts, the plan limit and second payments are written for this mode. |
+
+### Plan limit
+
+| Action | Slot in the daily limit |
+|---|---|
+| `POST /invoices`, `POST /invoices/qr`, each row of `POST /invoices/bulk`, each invoice of a subscription created via the API | takes one — in any status, the slot is not returned |
+| Issuing a `static: true` link or a `POST /static-qr` static QR | does not take one |
+| Opening the payment page, a messenger preview | does not take one |
+| Tapping «Оплатить в Kaspi» (Pay in Kaspi) on the page (a new attempt) | takes one — each attempt |
+| Sandbox, invoices from the dashboard | do not take one |
+
+Every invoice created with your key uses the limit — paid, expired, cancelled or with an error. While the buyer is thinking over a link, no slot is taken. A slot is taken by every Kaspi QR issued after «Оплатить в Kaspi» (Pay in Kaspi) is tapped: tapping again while that QR is still valid and not scanned does not create a new invoice; if the QR expired unscanned, the open page issues a new invoice on its own, without a tap — and it takes a slot too. The plan limit is up to 30, up to 100, up to 300 or up to 600 invoices a day depending on the plan; usage is shown in `GET /tariff` → `daily_usage`. On systematic excess, creation is rejected with `429 tariff_limit_reached`. While such a restriction is in effect, a subscription created via the API does not issue the invoice for the period: the next invoice date does not move, and missed periods are not caught up.
+
+### How to match a payment to an order
+
+The payment arrives as an `invoice.status_changed` webhook of an attempt whose `invoice.id` is not known in advance:
+
+1. Find the order by `invoice.static_qr_id` (synonym `static_qr_code_id`), then by `external_order_id`. On the first payment, save `invoice.id` — refunds are made by it.
+2. `expired`, `cancelled` and `error` of an attempt **do not cancel the order**: the link is alive, and the buyer can tap «Оплатить в Kaspi» (Pay in Kaspi) again. An attempt expiring is not an order cancellation.
+3. The same `invoice.id` with the same status is a repeated delivery. **A different `invoice.id` of the same link with status `paid` is the buyer's second payment**, not a duplicate: refund it (`POST /invoices/{id}/refund` on that attempt) or hand it over to a person for review.
+4. There is no notification about the link itself expiring: your application tracks the order deadline.
+
+Check the link status by polling from your server — it stays the basis even with a webhook connected. `GET /static-qr/{id}` gives the outcome and `state_version`, the version of the money state: compare it with the saved one for equality; if it changed, re-read the attempts with `GET /invoices?static_qr_id={id}`. In the sandbox, an attempt is created by `POST /static-qr/{id}/simulate` (see [Sandbox](sandbox.md)).
+
 ## Create QR Invoice (cashier display)
 
 **Endpoint:** `POST /invoices/qr`
@@ -93,11 +196,11 @@ QR-code payment displayed on a cashier screen — without the customer's phone n
 Differences from `POST /invoices`:
 - No `phone_number` required.
 - Synchronous response — the QR (`qr_token_url` + ready PNG) is returned immediately.
-- A QR invoice's lifecycle is measured in **minutes** (vs 24h for regular phone invoices). Kaspi dictates the exact expiry moment; the terminal status (`paid`/`cancelled`/`expired`) arrives via webhook. The `qr_expires_at` field is informational, not for local termination.
-- Cancelling a QR invoice is not supported — if no payment arrives, the invoice flips to `expired` after a few minutes (on the terminal from Kaspi). A refund for a paid QR invoice is the regular `POST /invoices/{id}/refund`, as for any invoice; if Kaspi requires the buyer's confirmation, issue them a link via `POST /qr-refunds/links` (see [Refunds → Fallback](refunds.md#fallback-a-link-to-the-buyer)).
+- A QR invoice lives **less than three minutes** (an invoice by phone number — 24 hours); the exact moment is in `qr_expires_at`. Kaspi sets the terminal status (`paid`/`cancelled`/`expired`) — rely on the invoice status (polling `GET /invoices/{id}` or the webhook), not on a local countdown.
+- Cancelling a QR invoice is not supported — if no payment arrives, the invoice becomes `expired` (on the terminal from Kaspi). A refund for a paid QR invoice is the regular `POST /invoices/{id}/refund`, as for any invoice; if Kaspi requires the buyer's confirmation, the next step is a link via `POST /qr-refunds/links` (see [Refunds → Buyer link](refunds.md#buyer-link-when-kaspi-asks-for-confirmation)).
 - Per-org rate limit: **200 QR requests per minute per organization** — one counter for all of its keys, separate from the general API limit (200 requests per minute per key).
 
-> ⚠️ **A QR invoice is for paying right away only.** Use `POST /invoices/qr` when the customer is next to you and pays now: the QR lives for a few minutes. If the customer will pay later, use a static QR (`POST /static-qr`) or a payment link (`POST /invoices/qr` with `static: true`). See «Which QR to choose» below.
+> ⚠️ **A QR invoice is for paying right away only.** Use `POST /invoices/qr` when the customer is at the screen and pays now: the QR lives less than three minutes. If there is no number and the customer will pay later, you need a [payment link (static QR)](#payment-link-static-qr): `POST /invoices/qr` with `static: true`.
 
 > ℹ️ **QR invoices coexist.** Creating a new QR on the same till does **not** cancel the previous ones — the old QR stays in `pending` and is monitored until its own terminal. React to `paid`/`cancelled`/`expired` per `invoice.id` separately (if several QRs are paid, you'll get several `paid` webhooks). Phone invoices live for 24h in Kaspi.
 
@@ -169,7 +272,7 @@ A `422 qr_discount_unsupported` refusal means the discount cannot be applied to 
 - an item price is set in tiyn — in `cart_items[].price` or in the catalog;
 - the discount zeroes an item: 1 ₸ with a 10 % discount is a 1 ₸ discount.
 
-The quantity in a cart line is at most 100,000 (`422` with `errors.cart_items.N.count`). The same discount rule applies to `static: true` and to the printed sheet `POST /static-qr`. For an item without `price`, the sheet and the payment link take the catalog price at payment time, not at issue: if it becomes fractional, a discounted sheet stops accepting payment. Set the price via `price` in the cart line, in whole tenge. A sheet with a cart and a discount is paid by QR only: its page has no payment by phone number. On a sheet without a cart (with `amount`) the discount does not apply.
+The quantity in a cart line is at most 100,000 (`422` with `errors.cart_items.N.count`). The same discount rule applies to a payment link — both `static: true` and `POST /static-qr`. For an item without `price`, the payment link takes the catalog price at payment time, not at issue: if it becomes fractional, a discounted link stops accepting payment. Set the price via `price` in the cart line, in whole tenge. A link with a cart and a discount is paid by QR only: its page has no payment by phone number. Without a cart (with `amount`) the discount does not apply to a link.
 
 ### Response 201
 
@@ -194,29 +297,23 @@ The quantity in a cart line is at most 100,000 (`422` with `errors.cart_items.N.
 | `is_qr_token` | QR-invoice flag. Also returned by `GET /invoices/{id}`; it is not in the webhook body. |
 | `qr_token_url` | The Kaspi link to this QR invoice. Same payload as encoded in the PNG: it can be opened on the buyer's phone instead of scanning, or re-rendered as a QR in your own style. It lives as long as the QR — do not send it «for later». |
 | `qr_image_url` | Ready-made PNG 600×600 with the Kaspi logo in the center (ECC=High). Hosted on our CDN-storage, accessible without auth, lives until `qr_expires_at + 60s` (then returns 404 — issue a new invoice). The same address comes in `GET /invoices/{id}`. |
-| `qr_expires_at` | The last moment at which the QR can still be **scanned** (UTC). Kaspi sets the window length — read it from this field rather than hard-coding a constant. The window limits scanning only: a payment started near the end of it completes after `qr_expires_at`. The terminal status is Kaspi's call — wait for the webhook, not for a local countdown. |
+| `qr_expires_at` | The last moment at which the QR can still be **scanned** (UTC). Kaspi sets the window length — read it from this field rather than hard-coding a constant. The window limits scanning only: a payment started near the end of it completes after `qr_expires_at`. The terminal status is Kaspi's call — rely on the invoice status (polling or the webhook), not on a local countdown. |
 
 ### Lifecycle and status handling
 
 1. Created in status `pending`. The service tracks the status change on the Kaspi side itself.
 2. On terminal status (`paid`, `cancelled`, `expired`) we send the regular `invoice.status_changed` webhook — same format as for regular invoices. It carries no QR fields and no `is_qr_token`: if you need them, read `GET /invoices/{id}`.
-3. Alternative poll: hit `GET /invoices/{id}` every 2-3 sec.
-4. After a few minutes without payment the status becomes `expired` — but only once Kaspi returns the terminal (via webhook), not on a local timer. The PNG is removed from storage within ~1 minute — `qr_image_url` will start returning 404 (by design).
-5. Cancelling a QR invoice is not supported — just wait for it to expire (a few minutes). A refund for a paid QR invoice is `POST /invoices/{id}/refund`; if it is refused with a demand for the buyer's confirmation — a link via `POST /qr-refunds/links` with `source_refund_id`. The immediate `POST /qr-refunds` with a QR at the till is deprecated.
+3. Polling `GET /invoices/{id}` from your server is the basis and the safety net: every 3–5 seconds while the invoice is `pending`, including after `qr_expires_at`: a payment started near the end of the window completes later. After `expired` or `cancelled`, keep reconciling for another 24 hours — a late `paid` is possible. A webhook speeds up the notification; do not drop polling when you have one.
+4. If there was no payment, after `qr_expires_at` the status becomes `expired` — but only once Kaspi returns the terminal, not on a local timer. The PNG is removed from storage within ~1 minute — `qr_image_url` will start returning 404 (by design).
+5. Cancelling a QR invoice is not supported — just wait for it to expire. A refund for a paid QR invoice is `POST /invoices/{id}/refund`; if Kaspi asks for the buyer's confirmation, the next step is a link via `POST /qr-refunds/links` with `source_refund_id`. The immediate `POST /qr-refunds` with a QR at the till is deprecated.
 
-### Which QR to choose
+### When to issue a QR invoice
 
-| Situation | What to issue |
-|---|---|
-| The customer is next to you and pays right now | QR invoice: `POST /invoices/qr` |
-| The customer will pay later: wants to think, gets a link in a messenger, pays from paper | Static QR (`POST /static-qr`) or a payment link (`POST /invoices/qr` with `static: true`) |
-
-- **A QR invoice lives for a few minutes.** Kaspi sets the exact window, and it arrives in `qr_expires_at`. If the customer does not make it in time, the invoice becomes `expired` and a new QR is needed to pay.
+- **A QR invoice lives less than three minutes.** Kaspi sets the exact window, and it arrives in `qr_expires_at`. If the customer does not make it in time, the invoice becomes `expired` and a new QR is needed to pay.
 - **In live mode every issued QR invoice takes a slot in the daily plan limit** — in any status, including one that expired unpaid and every re-created one; the slot is not returned. On systematic excess, creation is rejected with `429 tariff_limit_reached`.
-- **With a static QR or a payment link, the invoice is created only when the customer taps «Оплатить в Kaspi» (Pay in Kaspi).** While the customer is thinking, no slot in the limit is taken.
-- **After «Оплатить в Kaspi» (Pay in Kaspi) is tapped, the issued Kaspi QR takes a slot in the limit too.** For a single-use code (the default; a payment link is always single-use), tapping again while that QR is still valid and not scanned returns the same QR. For a reusable static QR (`single_use: false`), every tap issues a new invoice, and each one takes a slot in the limit. If the QR has expired, a new invoice is issued — and it takes another slot.
+- **Create a QR invoice when «Оплатить» (Pay) is tapped**, not on page load, and do not re-issue it in a loop on `expired`.
 
-> 💡 **Rule for AI agents and integrators.** `POST /invoices/qr` without `static` — only if the customer pays right away. For paying «later» — a static QR (`POST /static-qr`) or a payment link (`POST /invoices/qr` with `static: true`). Do not re-create a QR invoice on a timer while waiting for the customer.
+> 💡 **Rule for AI agents and integrators.** `POST /invoices/qr` without `static` — only if the customer is at the screen and pays right away. If there is no number and the customer will pay later — a [payment link (static QR)](#payment-link-static-qr). Do not re-create a QR invoice on a timer while waiting for the customer.
 
 ### Sandbox mode
 
@@ -279,41 +376,12 @@ Response (excerpt):
 | 429 | `qr_rate_limit` | Per-org limit of 200 QR/min, no `Retry-After` — retry in about a minute |
 | 500 | `qr_render_failed` | Failed to render PNG |
 | 502 | `kaspi_error` | Kaspi API returned an error |
-| 503 | `kaspi_session_invalid` | Kaspi session expired |
+| 409 | `kaspi_session_expired` | The cashier needs re-authorization: Kaspi rejected their session, the QR was not created, a retry will not help. Reconnect the cashier |
+| 503 | `kaspi_session_invalid` | No working cashier session, re-authorization not needed; can be temporary — retry later first, if it persists reconnect the cashier |
+| 503 | `invoices_disabled` | Accepting new invoices is paused for maintenance: the invoice was not created. Retry later; if `Retry-After` came — after that pause, with the same `external_order_id_idempotency` |
+| 503 | `network_unavailable` | The connection to Kaspi was not established before sending: the invoice was not created, there will be no webhook. Retry after the `Retry-After` pause with the same `external_order_id_idempotency` |
 
 > The two catalog-parity codes arrive in the **`error_code`** field, not in `error`, and without an `errors` object — only `message` sits next to them. The `message` texts did not change when the codes were added, so string parsing keeps working; move your branching to `error_code`.
-
-## Payment link and printed QR
-
-For paying «later» — when the buyer wants to think, gets a link in a messenger or pays from paper:
-
-- **Payment link** — `POST /invoices/qr` with `static: true`. The response carries `payment_url` (send it to the buyer or put it behind a button on your site) and `static_qr_id`. An active plan is required. A repeat with the same `external_order_id_idempotency` answers `409 idempotency_conflict` with the same link.
-- **Printed sheet** — `POST /static-qr`. The response carries `print_url` (the sheet address encoded in its QR), `short_code` for manual entry, `qr_image_url` and `payment_url` — a payment link for the same deal. To disable — `DELETE /static-qr/{id}`: new scans show «inactive», invoices already created are not touched.
-
-**There is no invoice at issue time.** `static_qr_id` is not an invoice ID; do not pass it to `GET /invoices/{id}`. An invoice — a payment attempt — is created only when the buyer taps «Оплатить» (Pay) on the page; opening the page and a messenger preview do not create an invoice. One link or sheet can have several attempts.
-
-### Plan limit
-
-| Action | Slot in the daily limit |
-|---|---|
-| `POST /invoices`, `POST /invoices/qr`, each row of `POST /invoices/bulk`, each invoice of a subscription created via the API | takes one — in any status, the slot is not returned |
-| Issuing a `static: true` link or a `POST /static-qr` sheet | does not take one |
-| Opening the link or sheet page, a messenger preview | does not take one |
-| Tapping «Оплатить» (Pay) on the page (a new attempt) | takes one — each attempt |
-| Sandbox, invoices from the dashboard | do not take one |
-
-Every invoice created with your key uses the limit — paid, expired, cancelled or with an error. While the buyer is thinking over a link or sheet, no slot is taken; each attempt after a «Оплатить» (Pay) tap takes one. For a single-use link or sheet, tapping again while the issued QR is still valid and not scanned does not create a new invoice; for a reusable sheet (`single_use: false`) every tap is a new invoice. If the QR expired unscanned, the open page issues a new invoice on its own, without a tap — and it takes a slot too. The plan limit is up to 30, up to 100, up to 300 or up to 600 invoices a day depending on the plan; usage is shown in `GET /tariff` → `daily_usage`. On systematic excess, creation is rejected with `429 tariff_limit_reached`. While such a restriction is in effect, a subscription created via the API does not issue the invoice for the period: the next invoice date does not move, and missed periods are not caught up.
-
-### How to match a payment to an order
-
-The payment arrives as an `invoice.status_changed` webhook of an attempt whose `invoice.id` is not known in advance:
-
-1. Find the order by `invoice.static_qr_id` (synonym `static_qr_code_id`), then by `external_order_id`. On the first payment, save `invoice.id` — refunds are made by it.
-2. `expired`, `cancelled` and `error` of an attempt **do not cancel the order**: the link or sheet is alive, and the buyer can tap «Оплатить» (Pay) again. An attempt expiring is not an order cancellation.
-3. The same `invoice.id` with the same status is a repeated delivery. **A different `invoice.id` of the same link with status `paid` is the buyer's second payment**, not a duplicate: refund it (`POST /invoices/{id}/refund` on that attempt) or hand it over to a person for review.
-4. There is no notification about the link itself expiring: your application tracks the order deadline.
-
-For reconciliation, `GET /invoices?static_qr_id={id}` returns all attempts of one link or sheet, and `GET /static-qr/{id}` gives the outcome. In the sandbox, an attempt is created by `POST /static-qr/{id}/simulate` (see [Sandbox](sandbox.md)).
 
 ## List Invoices
 
@@ -335,7 +403,7 @@ curl "https://api.apipay.kz/api/v1/invoices?page=1&per_page=20&status[]=paid&sor
 | `date_from` | string | — | Window start, inclusive: `YYYY-MM-DD` (= the merchant's whole calendar day) or `YYYY-MM-DD HH:MM` (exact minute). Timezone — Asia/Almaty |
 | `date_to` | string | — | Window end, inclusive, same format |
 | `date_field` | string | created_at | Which field the window applies to: `created_at` or `paid_at` (the latter excludes unpaid invoices) |
-| `static_qr_id` | integer | — | All attempt invoices of one payment link or printed sheet |
+| `static_qr_id` | integer | — | All attempt invoices of one payment link (static QR) |
 | `sort_by` | string | created_at | Sort field |
 | `sort_order` | string | desc | `asc` or `desc` |
 
@@ -348,7 +416,9 @@ curl https://api.apipay.kz/api/v1/invoices/42 \
   -H "X-API-Key: YOUR_API_KEY"
 ```
 
-> Response includes `items` array — snapshot of cart items at invoice creation: `[{ id, invoice_id, catalog_item_id, name, price, count, unit_id, discount, barcode, ntin, gtin }]`. Fields `subtotal`, `discount_sum`, `discount_percentage` — the pre-discount total and the discount, `null` when there is no discount and no cart. A QR invoice has `qr_image_url` — the absolute address of the QR image (`qr_image_path` is kept for compatibility). A payment attempt via a link or sheet has `static_qr_id`.
+> Response includes `items` array — snapshot of cart items at invoice creation: `[{ id, invoice_id, catalog_item_id, name, price, count, unit_id, discount, barcode, ntin, gtin }]`. Fields `subtotal`, `discount_sum`, `discount_percentage` — the pre-discount total and the discount, `null` when there is no discount and no cart. A QR invoice has `qr_image_url` — the absolute address of the QR image (`qr_image_path` is kept for compatibility). A payment attempt via a payment link has `static_qr_id`.
+
+**How to learn about the payment.** Polling `GET /invoices/{id}` from your server is the basis and the safety net: while an invoice is waiting for payment — every 3–5 seconds; keep reconciling closed invoices (`cancelled`, `expired`, `error`) for another 24 hours — a late `paid` is possible. A webhook speeds up the notification; do not drop polling when you have one. A payment link has no invoice at issue time: its status is `GET /static-qr/{id}` and `GET /invoices?static_qr_id={id}`. Many invoices waiting — poll them in batches: `POST /invoices/status/check` takes up to 100 IDs per request. `GET /invoices/{id}` is limited to 1000 requests a minute per key: polling each invoice every 3–5 seconds covers a few dozen invoices at once.
 
 **The `kaspi_qr_link` field** is a link for paying this invoice by QR, shaped like `https://kaspi.kz/qr/pay?tranId=QR…`. Draw a QR code from it for the customer. The field is also present in every `data` element of `GET /invoices`. It is computed from the Kaspi identifier and not stored, so it comes back `null` until Kaspi has assigned that identifier (the `processing` status), and it is always `null` in the sandbox.
 
@@ -410,9 +480,9 @@ A receipt exists only for an invoice in the `paid` or `partially_refunded` statu
 
 **Endpoint:** `POST /invoices/{id}/cancel`
 
-Invoices with `status: "pending"` or `"processing"` can be cancelled. An invoice not yet passed to Kaspi (no `kaspi_invoice_id`) is cancelled synchronously — `200` and a `cancelled` webhook. An invoice already passed to Kaspi — `202 Accepted` with status `cancelling`: do not treat it as cancelled right away, the outcome arrives via webhook. If Kaspi refuses, the invoice returns to `pending` without a webhook; the current status arrives with the next webhook or is visible in `GET /invoices/{id}`. **The sandbox cancels the same way as production**; there, the cancellation outcome is requested with the `simulate` field (see [Sandbox](sandbox.md)).
+Invoices with `status: "pending"` or `"processing"` can be cancelled. An invoice whose create request has not yet been sent to Kaspi is cancelled synchronously — `200` and a `cancelled` webhook. An invoice already passed to Kaspi, or sent there without an answer — `202 Accepted` with status `cancelling`: do not treat it as cancelled right away, the outcome arrives via webhook or is visible in `GET /invoices/{id}`. Do not guess `200` versus `202` from the presence of `kaspi_invoice_id`. If the cancellation is not carried out, the invoice returns to `pending` and a `pending` webhook arrives — a new transition, not a duplicate: the invoice can be paid again; repeat the cancellation if needed. **The sandbox cancels the same way as production**; there, the cancellation outcome is requested with the `simulate` field (see [Sandbox](sandbox.md)).
 
-> ⛔ **A QR invoice (`is_qr_token: true`) cannot be cancelled — neither in production nor in the sandbox:** the request answers `409 qr_cancel_unsupported` and the invoice status does not change. The response body carries `expires_at`, the moment after which the QR stops being payable. Wait for `expired` or issue a new invoice. A payment link (`static: true`) and a printed sheet are disabled with `DELETE /static-qr/{id}`.
+> ⛔ **A QR invoice (`is_qr_token: true`) cannot be cancelled — neither in production nor in the sandbox:** the request answers `409 qr_cancel_unsupported` and the invoice status does not change. The response body carries `expires_at`, the moment after which the QR stops being payable. Wait for `expired` or issue a new invoice. A payment link (static QR) is disabled with `DELETE /static-qr/{id}`: there will be no new attempts through it, but it does not cancel the current attempt — its QR can be paid until it expires.
 
 ```bash
 curl -X POST https://api.apipay.kz/api/v1/invoices/42/cancel \
@@ -432,7 +502,7 @@ curl -X POST https://api.apipay.kz/api/v1/invoices/42/cancel \
 
 **Endpoint:** `POST /invoices/status/check`
 
-Force-check the status of specified invoices. Accepts an array of invoice IDs (up to 100). Useful when webhooks are delayed. Works in the sandbox too.
+Returns the current statuses of up to 100 of the organization's invoices in one request — use it to poll many waiting invoices instead of `GET /invoices/{id}` for each. Unknown IDs and IDs of other organizations are left out of the response. Works in the sandbox too.
 
 ### Parameters
 
@@ -506,12 +576,15 @@ processing → pending → paid → partially_refunded
             cancelled
 
 pending → expired
-processing → cancelled (via cancel)
+processing → cancelled (via cancel, the request has not been sent to Kaspi yet)
+processing → cancelling (via cancel, the request already went to Kaspi)
+cancelling → pending (the cancellation was not carried out — a pending webhook arrives)
 cancelled → paid, expired → paid (last-moment payment)
 error → pending (reconciliation found a live invoice)
+error → paid (the invoice reached Kaspi and was paid)
 ```
 
-The sequences `cancelled → paid`, `expired → paid` and `error → pending` are legitimate and arrive via webhook — do not close an order for good on `cancelled`, `expired` or `error`. If after `error` you have already issued a new invoice for the order and the old one returned to `pending`, cancel one of them. More — [Webhooks → Status transitions](webhooks.md#status-transitions).
+The sequences `cancelled → paid`, `expired → paid`, `error → pending` and `error → paid` are possible and arrive via webhook — do not close an order for good on `cancelled`, `expired` or `error`. If after `error` you have already issued a new invoice for the order and the old one returned to `pending`, cancel one of them. More — [Webhooks → Status transitions](webhooks.md#status-transitions).
 
 ## Code Examples
 

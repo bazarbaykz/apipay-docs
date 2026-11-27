@@ -5,16 +5,16 @@
 ## Documentation
 
 * [Getting Started](getting-started.md)
-* [Invoices](invoices.md)
+* [Invoices and payment links](invoices.md)
 * [Clients](clients.md)
-* [Subscriptions](subscriptions.md)
-* [Catalog](catalog.md)
-* [Refunds](refunds.md)
-* [Fiscal Receipts](receipts.md)
-* [Cash register](cashbox.md)
 * [Webhooks](webhooks.md)
+* [Refunds](refunds.md)
+* [Catalog](catalog.md)
+* [Subscriptions](subscriptions.md)
 * [Sandbox](sandbox.md)
 * [Errors](errors.md)
+* [Fiscal Receipts](receipts.md)
+* [Cash register](cashbox.md)
 * [Partner API](partner-api.md)
 
 ## Code Examples

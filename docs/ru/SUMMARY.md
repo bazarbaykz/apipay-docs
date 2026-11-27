@@ -5,16 +5,16 @@
 ## Документация
 
 * [Начало работы](getting-started.md)
-* [Счета](invoices.md)
+* [Счета и ссылки на оплату](invoices.md)
 * [Клиенты](clients.md)
-* [Подписки](subscriptions.md)
-* [Каталог](catalog.md)
-* [Возвраты](refunds.md)
-* [Фискальные чеки](receipts.md)
-* [Касса](cashbox.md)
 * [Вебхуки](webhooks.md)
+* [Возвраты](refunds.md)
+* [Каталог](catalog.md)
+* [Подписки](subscriptions.md)
 * [Песочница](sandbox.md)
 * [Ошибки](errors.md)
+* [Фискальные чеки](receipts.md)
+* [Касса](cashbox.md)
 * [Partner API](partner-api.md)
 
 ## Примеры кода

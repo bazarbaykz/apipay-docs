@@ -65,8 +65,8 @@ APIPAY_API_KEY=your_api_key node create-invoice.js
 ## Статус `processing` — это не отказ
 
 Ответ `201` приходит со `status: "processing"`: счёт принят нами, но в Kaspi ещё
-не ушёл. Финальный статус придёт вебхуком `invoice.status_changed`
-(см. [Вебхуки](../webhooks.md)) либо по `GET /invoices/{id}`. Не создавайте
+не ушёл. Финальный статус узнавайте опросом `GET /invoices/{id}` со своего сервера;
+вебхук `invoice.status_changed` (см. [Вебхуки](../webhooks.md)) ускоряет уведомление. Не создавайте
 счёт заново, пока он в `processing`, — получите второй счёт на ту же сумму.
 
 ## Готовые примеры

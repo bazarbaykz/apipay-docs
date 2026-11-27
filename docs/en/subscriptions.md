@@ -285,7 +285,7 @@ The refusal code comes in the `error` and `error_code` fields. Of these refusals
 
 ### What happens to the period's invoice
 
-If the period's invoice has already been issued (`kind: live_invoice`), ApiPay sends its cancellation to Kaspi — the same way as `POST /invoices/{id}/cancel`. The outcome arrives in an `invoice.status_changed` webhook (`cancelled` or `error`). Kaspi may not accept the cancellation: then the invoice returns to `pending` without a separate webhook and stays available to the buyer. No `subscription.payment_failed` is sent for that invoice.
+If the period's invoice has already been issued (`kind: live_invoice`), ApiPay sends its cancellation to Kaspi — the same way as `POST /invoices/{id}/cancel`. The outcome arrives in an `invoice.status_changed` webhook (`cancelled` or `error`). If the cancellation is not carried out, the invoice returns to `pending` and stays available to the buyer: an `invoice.status_changed` with status `pending` arrives — a new transition, not a duplicate. No `subscription.payment_failed` is sent for that invoice.
 
 If the buyer still pays that invoice — before the cancellation or after Kaspi refused it — the period counts as paid. The payment-history row becomes `paid`, and `subscription.payment_succeeded` arrives with `invoice_id` equal to `cancelled_invoice_id` from `subscription.period_skipped`. The events may arrive in any order — the period ends up `paid`.
 

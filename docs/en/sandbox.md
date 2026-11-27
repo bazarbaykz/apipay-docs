@@ -76,7 +76,7 @@ curl -X PUT https://api.apipay.kz/api/v1/sandbox/state \
 | Phone invoice | the `simulate` field in `POST /invoices` (`{"status": "pending"}` or `{"status": "error", "error_code": "client_not_found"}`) or a magic buyer number (below) |
 | QR invoice | `simulate` in `POST /invoices/qr`: the string `paid`, `cancelled` or `expired` — move the invoice to that status right away; the object `{"status": "error", "error_code": "kaspi_error"}` — a synchronous refusal with the same responses as in production. Forbidden with `static: true` |
 | Invoice status | `POST /invoices/{invoice}/simulate-status` — by the transition table below |
-| Invoice cancellation | `simulate` in `POST /invoices/{id}/cancel`: `{"outcome": "cancelled"}` (default), `rejected` (Kaspi refused — the invoice silently returns to `pending` without a webhook) or `error` with `error_code` |
+| Invoice cancellation | `simulate` in `POST /invoices/{id}/cancel`: `{"outcome": "cancelled"}` (default), `rejected` (Kaspi refused — the invoice returns to `pending` with a `pending` webhook, as in production) or `error` with `error_code` |
 | Kaspi receipt for an invoice | `POST /invoices/{id}/receipt/simulate` with `outcome`: `pending_then_ready` (default — first `202`, then `200`) or a production refusal |
 | Refund | `simulate` in `POST /invoices/{id}/refund`: `{"status": "completed" \| "failed" \| "uncertain", "error_code": …}`; resolving an unknown outcome — `POST /invoices/{invoice}/refunds/{refund}/simulate-resolve`, lifting the hold — `POST /invoices/{invoice}/refunds/{refund}/simulate-release-hold` |
 | "Возврат ApiPay" buyer link | `simulate` in `POST /qr-refunds/links` and in `execute` — the outcome of the money execution; the buyer's steps — `POST /qr-refunds/{id}/simulate` |
@@ -84,7 +84,7 @@ curl -X PUT https://api.apipay.kz/api/v1/sandbox/state \
 | Fiscal receipt | `simulate` in `POST /receipts` |
 | Shift closing | `simulate` in `POST /cashbox/shifts/close` |
 | Subscription | `POST /subscriptions/{subscription}/simulate-billing`, `POST /subscriptions/{subscription}/simulate` |
-| Payment link and printed sheet | `POST /static-qr/{id}/simulate` |
+| Payment link (static QR) | `POST /static-qr/{id}/simulate` |
 | Webhook signature | `POST /webhook-test` with `signature`: `valid`, `invalid` or `missing` |
 | Delivery retry | `POST /webhook-logs/{id}/retry` |
 
@@ -114,7 +114,7 @@ Other numbers — `pending`. ⛔ For a production organization a magic number is
 | `pending` | `paid`, `cancelled`, `expired`, `error`, `qr_scanned` | outcomes of waiting and a QR scan |
 | `cancelled`, `expired` | `paid` | late payment |
 | `error` | `pending` | reconciliation found a live invoice — a `pending` webhook arrives, as in production |
-| `cancelling` | `cancelled`, `pending`, `error` | cancellation outcomes; the return to `pending` — without a webhook |
+| `cancelling` | `cancelled`, `pending`, `error` | cancellation outcomes; the return to `pending` arrives as a `pending` webhook |
 | `paid` | `qr_scanned` | the scan arrived after payment |
 
 A pair not in the table — `400 invalid_status_transition` with `current_status` and `allowed_from`. `qr_scanned` does not change the status and sends `invoice.qr_scanned`; for a non-QR invoice — `400 not_qr_invoice`, a repeat — `400 already_scanned`. With `status: error` you can set `error_code` (default `sandbox_simulated_error`) and `error_message`.
@@ -143,18 +143,18 @@ In the sandbox, as in production, the link starts in `awaiting_customer`.
 
 An event that cannot be executed from the current state — `409 qr_refund_simulation_not_applicable`, the transition is not performed.
 
-**The whole refund fallback:** a refund with `hold_for_buyer_confirmation: true` and `simulate: {"status": "failed", "error_code": "refund_requires_buyer_confirmation"}` → your application issues a link `POST /qr-refunds/links` with `invoice_id` and `source_refund_id` → `activated` → `identified`. After `qr_refund.completed` the sandbox, like production, sends a second signal: `invoice.refunded` with `status: completed` and a different `refund.id`, and the original refund in `GET /invoices/{id}/refunds` gets `successor_refund_id`. More — [Refunds](refunds.md#fallback-a-link-to-the-buyer).
+**The whole refund with a buyer link:** a refund with `hold_for_buyer_confirmation: true` and `simulate: {"status": "failed", "error_code": "refund_requires_buyer_confirmation"}` → your application issues a link `POST /qr-refunds/links` with `invoice_id` and `source_refund_id` → `activated` → `identified`. After `qr_refund.completed` the sandbox, like production, sends a second signal: `invoice.refunded` with `status: completed` and a different `refund.id`, and the original refund in `GET /invoices/{id}/refunds` gets `successor_refund_id`. More — [Refunds](refunds.md#buyer-link-when-kaspi-asks-for-confirmation).
 
 ### Subscriptions
 
 - `POST /subscriptions/{subscription}/simulate-billing` with `outcome` — issues a subscription invoice without waiting for `next_billing_at` and brings it to the outcome: `paid` → `subscription.payment_succeeded`; `expired`, `cancelled`, `error` → `subscription.payment_failed`; `payer_refused` → the subscription is cancelled (`subscription.cancelled`, `reason: payer_refused`); `payer_error` → a refusal by the payer's number (`client_not_found`). The response is `202`; the outcome arrives by webhook. Not applicable (a calendar autopayment, no remaining payments, an invoice already pending) — `409 subscription_simulation_not_applicable`.
 - `POST /subscriptions/{subscription}/simulate` with `event`: `grace_expired` — the grace period ended now (`subscription.expired`); `busy_lock` — subscription billing is busy for `duration_seconds` (at most 120), skipping a period returns `409 subscription_busy`.
 
-### Payment link and printed sheet — `POST /static-qr/{id}/simulate`
+### Payment link (static QR) — `POST /static-qr/{id}/simulate`
 
-Simulates the buyer on the payment page. `scanned` creates a payment attempt — an invoice, as when "Pay" is pressed: its `invoice.id` comes in the response, and the invoice has `static_qr_id` set. `paid` and `cancelled` — the latest open invoice of the link or sheet is paid or cancelled. Further outcomes of the attempt (expiry, late payment) are played with `simulate-status` on its `invoice.id`. If the link or sheet is not issuing invoices right now — `409 static_qr_unavailable`.
+Simulates the buyer on the payment page. `scanned` creates a payment attempt — an invoice, as when «Оплатить в Kaspi» (Pay in Kaspi) is tapped: its `invoice.id` comes in the response, and the invoice has `static_qr_id` set. `paid` and `cancelled` — the latest open invoice of the link is paid or cancelled. Further outcomes of the attempt (expiry, late payment) are played with `simulate-status` on its `invoice.id`. If the link is not issuing invoices right now — `409 static_qr_unavailable`.
 
-This is how a second payment for one order is reproduced: attempt A `scanned` → `simulate-status` `expired` on A → `scanned` again (attempt B) → `paid` on B → `simulate-status` `paid` on A. Your handler must accept payment B and recognize payment A as a second payment (see [Invoices → Payment link and printed QR](invoices.md#payment-link-and-printed-qr)).
+This is how a second payment for one order is reproduced: attempt A `scanned` → `simulate-status` `expired` on A → `scanned` again (attempt B) → `paid` on B → `simulate-status` `paid` on A. Your handler must accept payment B and recognize payment A as a second payment (see [Invoices and payment links → Payment link](invoices.md#payment-link-static-qr)).
 
 ## What works in the sandbox as in production
 

@@ -65,8 +65,9 @@ The full list of codes is in [Errors](../errors.md).
 ## The `processing` Status Is Not a Failure
 
 The `201` response comes back with `status: "processing"`: we have accepted the invoice,
-but it has not reached Kaspi yet. The final status arrives in the `invoice.status_changed`
-webhook (see [Webhooks](../webhooks.md)) or through `GET /invoices/{id}`. Do not create
+but it has not reached Kaspi yet. Learn the final status by polling `GET /invoices/{id}`
+from your server; the `invoice.status_changed` webhook (see [Webhooks](../webhooks.md))
+speeds up the notification. Do not create
 the invoice again while it is in `processing`, or you will end up with a second invoice
 for the same amount.
 

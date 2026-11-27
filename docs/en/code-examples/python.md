@@ -41,6 +41,6 @@ Running it:
 APIPAY_API_KEY=your_api_key python create_invoice.py
 ```
 
-The `processing` status in the response means the invoice has been accepted and queued, but it has not reached Kaspi yet. Wait for the `invoice.status_changed` webhook (or poll `GET /invoices/{id}`): the customer sees the payment request only once the status becomes `pending`.
+The `processing` status in the response means the invoice has been accepted and queued, but it has not reached Kaspi yet. Learn the outcome by polling `GET /invoices/{id}` from your server; the `invoice.status_changed` webhook speeds up the notification. The customer sees the payment request only once the status becomes `pending`.
 
 Full examples covering invoice creation, customer checks, subscriptions, the catalog and a webhook handler live in [`examples/python/`](https://github.com/bazarbaykz/apipay-docs/tree/main/examples/python).

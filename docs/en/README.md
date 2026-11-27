@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/bazarbaykz/apipay-docs/blob/main/LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-available-green.svg)](getting-started.md)
 
-**REST API for Kaspi Pay — automated invoicing, refunds, subscriptions, and catalog management.**
+**REST API for Kaspi Pay — invoices by phone number, payment links (static QR), QR invoices, refunds, subscriptions, and catalog.**
 
-ApiPay.kz is an independent service that provides a REST API for Kaspi Pay. Automate invoice creation by phone number, process refunds, manage subscriptions, and maintain your product catalog.
+ApiPay.kz is an independent service that provides a REST API for Kaspi Pay. Issue invoices by phone number, send buyers payment links, process refunds, manage subscriptions, and maintain your product catalog.
 
 [Russian Documentation (Русская документация)](../ru/README.md)
 
@@ -47,7 +47,9 @@ Response:
 }
 ```
 
-The invoice is created asynchronously: `201` returns `status: "processing"`. The final status (`pending` or `error`) arrives via the `invoice.status_changed` webhook or from `GET /invoices/{id}`. Do not re-create the invoice while it is `processing`.
+The invoice is created asynchronously: `201` returns `status: "processing"`. The final status (`pending` or `error`) arrives via the `invoice.status_changed` webhook or from `GET /invoices/{id}`. Do not re-create the invoice while it is `processing`. Check the status from your own server by polling `GET /invoices/{id}`: a webhook speeds up the notification, but do not drop polling when you have one.
+
+If there is no number, or the buyer is not paying this minute, you need a payment link (static QR): `POST /invoices/qr` with `static: true`. How to choose among the three methods — [Getting Started → First payment](getting-started.md#first-payment).
 
 ## API Overview
 
@@ -63,8 +65,8 @@ The invoice is created asynchronously: `201` returns `status: "processing"`. The
 | `GET /invoices/{id}/refunds` | Invoice refunds |
 | `POST /invoices/status/check` | Check pending invoice statuses |
 | `GET /refunds` | List all refunds |
-| `POST /qr-refunds/links` | «Возврат ApiPay» buyer link (refund fallback path) |
-| `POST /static-qr` | Printable QR and payment link for a deal |
+| `POST /qr-refunds/links` | «Возврат ApiPay» buyer link — the next step when Kaspi asks for the buyer's confirmation |
+| `POST /static-qr` | Static QR with an image and a manual-entry code — instead of `static: true` |
 | `GET /webhook-logs` | Webhook delivery log |
 | `GET /webhook-logs/delivery-state` | Webhook sending pause for your key |
 | `POST /webhook-test` | Test webhook to the key's address |
@@ -108,17 +110,17 @@ The invoice is created asynchronously: `201` returns `status: "processing"`. The
 
 ## Documentation
 
-- [Getting Started](getting-started.md) — Prerequisites, connection, first invoice
-- [Invoices](invoices.md) — Create, list, cancel invoices
-- [Subscriptions](subscriptions.md) — Automatic invoicing on a schedule (the buyer pays each invoice themselves)
-- [Catalog](catalog.md) — Product catalog management
-- [Refunds](refunds.md) — Full and partial refunds
-- [Webhooks](webhooks.md) — Real-time payment notifications
-- [Sandbox](sandbox.md) — Scenarios, outcomes and errors without real money
+- [Getting Started](getting-started.md) — Prerequisites, connection, first payment
+- [Invoices and payment links](invoices.md) — Invoice by phone number, payment link (static QR), QR invoice, cancellation
 - [Clients](clients.md) — Check a phone number before invoicing
+- [Webhooks](webhooks.md) — Payment notifications on top of status polling
+- [Refunds](refunds.md) — Full and partial refunds; a buyer link when Kaspi asks for the buyer's confirmation
+- [Catalog](catalog.md) — Product catalog management
+- [Subscriptions](subscriptions.md) — Automatic invoicing on a schedule (the buyer pays each invoice themselves)
+- [Sandbox](sandbox.md) — Scenarios, outcomes and errors without real money
+- [Error Codes](errors.md) — HTTP status codes and error handling
 - [Fiscal Receipts](receipts.md) — Kaspi OFD receipts for cash and non-Kaspi POS payments
 - [Cash register](cashbox.md) — Kaspi shifts, cash, reconciliation and reports
-- [Error Codes](errors.md) — HTTP status codes and error handling
 - [Partner API](partner-api.md) — For CRM/platform integrators: onboard merchants and issue invoices on their behalf
 
 ## Code Examples

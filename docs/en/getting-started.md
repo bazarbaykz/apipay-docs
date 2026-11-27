@@ -18,7 +18,17 @@ Start in the sandbox: it needs neither the business profile nor a cashier.
 | Content-Type | `application/json` |
 | Rate Limit | 200 requests/minute per API key. Separate endpoints: `POST /clients/check` — 60/min and 10,000/day, `POST /invoices/qr` — 200/min per organization, `GET /invoices/{id}` — 1000/min, `POST /invoices/bulk` — 20/min, `POST /catalog/scan` — 30/min and 2000/day |
 
-## First Invoice
+## First payment
+
+Choose the method first — there are three:
+
+| Situation | What to call | Why |
+|---|---|---|
+| You know the buyer's number | `POST /invoices` — an invoice by phone number | The invoice arrives in the buyer's Kaspi app |
+| There is no number, or the buyer is not paying this minute: a website, a messenger, an email | `POST /invoices/qr` with `static: true` — a payment link (static QR) | The link does not expire within minutes; the invoice is created when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi) |
+| The buyer is at the screen and pays now | `POST /invoices/qr` — a QR invoice | The QR lives less than three minutes: create it when «Оплатить» (Pay) is tapped, not on page load, and do not re-issue it in a loop on `expired` |
+
+### Invoice by phone number
 
 ```bash
 curl -X POST https://api.apipay.kz/api/v1/invoices \
@@ -40,7 +50,42 @@ Response:
 }
 ```
 
-The customer receives a notification in the Kaspi app and can pay. In the sandbox, payment is simulated by `POST /invoices/{invoice}/simulate-status` with `{"status": "paid"}`.
+The customer receives a notification in the Kaspi app and can pay. An invoice by phone number lives for 24 hours. In the sandbox, payment is simulated by `POST /invoices/{invoice}/simulate-status` with `{"status": "paid"}`.
+
+### Payment link
+
+```bash
+curl -X POST https://api.apipay.kz/api/v1/invoices/qr \
+  -H "X-API-Key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "static": true,
+    "amount": 10000,
+    "description": "Order #123",
+    "external_order_id": "order_123",
+    "external_order_id_idempotency": "order_123"
+  }'
+```
+
+Response:
+```json
+{
+  "static": true,
+  "static_qr_id": 77,
+  "payment_url": "https://qr.apipay.kz/…",
+  "status": "active",
+  "amount": "10000.00",
+  "external_order_id": "order_123",
+  "expires_at": null,
+  "is_sandbox": true
+}
+```
+
+Send `payment_url` to the buyer in a messenger or by email, or put it behind a button on your site. A static QR and a payment link are one deal page: the invoice appears when the buyer taps «Оплатить в Kaspi» (Pay in Kaspi). The code can be shown or printed: `GET /static-qr/{id}` returns the QR image of this link (`qr_image_url`). The link can be sent. `static_qr_id` is the link ID, not an invoice ID. The idempotency key `external_order_id_idempotency` guards against duplicates: without it, a repeated request issues a second link. In the sandbox, `POST /static-qr/{id}/simulate` plays the buyer on the payment page. More — [Invoices and payment links](invoices.md#payment-link-static-qr).
+
+### How to learn about the payment
+
+Check the status from your server: an invoice — `GET /invoices/{id}`, a payment link — `GET /static-qr/{id}` and its attempts `GET /invoices?static_qr_id={id}`. While an invoice is waiting for payment — every 3–5 seconds; keep reconciling closed invoices for another 24 hours: a late `paid` is possible. A webhook speeds up the notification, but do not drop polling when you have one — see [Webhooks](webhooks.md).
 
 ## Path to production mode
 
@@ -64,7 +109,7 @@ After approval — the wizard in the dashboard: [apipay.kz/connect-cashier](http
 
 ### 3. Tariff and switch
 
-Pay the tariff in the dashboard and switch the organization to production mode (Settings, the "Переключить в рабочий режим" (switch to production mode) button; Owner and Developer roles). On the switch, the organization's sandbox data is deleted — test invoices, refunds, refund links to buyers, subscriptions and catalog items; export what you need beforehand. Payment links and printed QR sheets from the sandbox are not deleted and stay test ones — issue new ones for buyers in production mode and switch the old ones off. After the switch, the same API key issues real invoices. After the switch, `GET /account/health` returns `mode: production`.
+Pay the tariff in the dashboard and switch the organization to production mode (Settings, the "Переключить в рабочий режим" (switch to production mode) button; Owner and Developer roles). On the switch, the organization's sandbox data is deleted — test invoices, refunds, refund links to buyers, subscriptions and catalog items; export what you need beforehand. Links and QR codes created in the sandbox do not work in production mode: create new ones for real payments. After the switch, the same API key issues real invoices. After the switch, `GET /account/health` returns `mode: production`.
 
 Before the switch:
 
@@ -99,13 +144,13 @@ The assistant's access is granted on the consent screen: the person ticks the or
 
 ## What's Next?
 
-- [Invoices](invoices.md) — Create, list, cancel, cart items, payment link
+- [Invoices and payment links](invoices.md) — Invoice by phone number, payment link (static QR), QR invoice, cancellation, cart items
 - [Clients](clients.md) — Check a number before issuing an invoice
-- [Subscriptions](subscriptions.md) — Automatic invoicing on a schedule
+- [Webhooks](webhooks.md) — Payment notifications on top of status polling
+- [Refunds](refunds.md) — Full and partial refunds; a buyer link when Kaspi asks for the buyer's confirmation
 - [Catalog](catalog.md) — Product management
-- [Refunds](refunds.md) — Full and partial refunds, link fallback
-- [Fiscal Receipts](receipts.md) — Receipts via Kaspi OFD
-- [Webhooks](webhooks.md) — Payment notifications
+- [Subscriptions](subscriptions.md) — Automatic invoicing on a schedule
 - [Sandbox](sandbox.md) — Scenarios, outcomes and errors without real money
 - [Error Codes](errors.md) — Error handling
+- [Fiscal Receipts](receipts.md) — Receipts via Kaspi OFD
 - [Partner API](partner-api.md) — Connecting client organizations

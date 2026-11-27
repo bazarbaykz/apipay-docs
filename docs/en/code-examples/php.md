@@ -86,14 +86,19 @@ switch ($code) {
     case 'client_not_found':
         // The number is not registered in Kaspi. Ask for another one; retrying will not help.
         break;
-    case 'kaspi_session_invalid':
+    case 'kaspi_session_expired':
     case 'kaspi_session_not_configured':
-        // The Kaspi cashier is not connected or the session was reset.
-        // Reconnect it in the dashboard.
+        // The cashier has to be connected or reconnected in the dashboard — a retry will not help.
+        break;
+    case 'kaspi_session_invalid':
+        // Can be temporary: retry later; if it persists, reconnect the cashier in the dashboard.
         break;
     case 'kaspi_throttled':
+        // Kaspi rate-limited the requests — create a new invoice in 2–3 minutes.
+        break;
     case 'network_unavailable':
-        // A temporary cause. Create a new invoice in a couple of minutes.
+        // The outcome is not confirmed: the earlier invoice may still become pending or paid.
+        // Issue a new invoice only after 24 hours without them, or be ready to refund the second payment.
         break;
     default:
         // Everything else goes to the log, together with $httpCode and the response body.
@@ -109,8 +114,9 @@ we have accepted it, but it has not reached Kaspi yet. There is no terminal answ
 this point, so wait for the move to `pending` (the customer has the invoice) or to
 `error` (sending failed, and the reason is in `error_code` and `error_message`).
 
-There are two ways to learn about that move: subscribe to the `invoice.status_changed`
-webhook (see [Webhooks](../webhooks.md)) or poll `GET /invoices/{id}`. While the invoice
+Learn about that move by polling `GET /invoices/{id}` from your server — that is the
+basis; the `invoice.status_changed` webhook (see [Webhooks](../webhooks.md)) speeds up
+the notification. While the invoice
 is in `processing`, do not create it again, or you will end up with a second invoice for
 the same amount. If a repeat request is possible anyway (a retry after a network
 timeout), pass `external_order_id_idempotency`: a repeat call with the same value returns

@@ -265,7 +265,7 @@ Items are taken off sale one at a time, and while a bulk deletion runs, catalog 
 
 > ⛔ The `202` response means "accepted for processing", not "deleted". Do not set an HTTP timeout on this request expecting it to complete.
 
-> ⚠️ Items queued for removal stop being accepted into carts immediately — including already printed `POST /static-qr` sheets that carry those items in `cart_items`. Scanning such a sheet will not create an invoice until the item is back on sale, and a printed sheet cannot be reissued. If items from active sheets fall under the deletion, bring them back with `POST /catalog` or reprint the sheets.
+> ⚠️ Items queued for removal stop being accepted into carts immediately — including payment links already issued (static QRs — both `POST /invoices/qr` with `static: true` and `POST /static-qr`) that carry those items in `cart_items`. Such a link will not create an invoice until the item is back on sale, and an issued code cannot be changed. If items from active links fall under the deletion, bring them back with `POST /catalog` or issue the links again and disable the old ones with `DELETE /static-qr/{id}`. For `static: true`, issue again with a new `external_order_id_idempotency`.
 
 ### Responses
 

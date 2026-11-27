@@ -1,6 +1,6 @@
 # Webhooks
 
-Webhooks deliver real-time notifications when payment events occur.
+A webhook speeds up the notification about payment events. The basis and the safety net is polling from your own server: `GET /invoices/{id}`, and for a payment link — `GET /static-qr/{id}` and `GET /invoices?static_qr_id={id}`. While an invoice is waiting for payment — every 3–5 seconds; keep reconciling closed invoices for another 24 hours: a late `paid` is possible. Do not drop polling when a webhook is connected: delivery is not guaranteed (see [Delivery](#delivery)).
 
 ## Configuration
 
@@ -44,7 +44,7 @@ ApiPay sends 23 event types:
 | `cashbox.shift_close_failed` | Closing a cash register shift failed (`error_code`) |
 | `webhook.test` | Test event from the dashboard |
 
-> Full payloads for the `qr_refund.*` events are in `openapi.yaml`, section `x-webhooks`. How to issue a link to the buyer and what to do with each event — [Refunds → Fallback](refunds.md#fallback-a-link-to-the-buyer).
+> Full payloads for the `qr_refund.*` events are in `openapi.yaml`, section `x-webhooks`. How to issue a link to the buyer and what to do with each event — [Refunds → Buyer link](refunds.md#buyer-link-when-kaspi-asks-for-confirmation).
 
 > ⛔ The `catalog.batch_processed` event is **never sent**: the aggregate for bulk catalog operations has been removed. Same address, same signature — just silence, and no error tells you so. If you were waiting on that webhook as the "upload finished" signal, switch to `catalog.item_processed` plus your own list of `external_ref` values.
 
@@ -78,7 +78,7 @@ Sent when an invoice status changes.
 }
 ```
 
-> **Note:** Fields `subtotal`, `discount_sum`, and `discount_percentage` appear only when the invoice has discounts applied. Every event carries an `is_sandbox` field at the root of the signed body: it shows whether the event's object was created in the sandbox; the nested `is_sandbox` (here, in `invoice`) matches it. The root `is_sandbox` describes the event's object, not the organization's current mode: your system knows its own mode. How to handle sandbox events in production mode is covered in "Response Requirements". Fields `kaspi_source_type` and `kaspi_sale_type` are gated by Kaspi returning a value (treat them as nullable). Next to `client_phone` comes `phone` — the same number under its REST name. For a payment attempt made via a payment link or a printed sheet, `invoice` carries `static_qr_id` and its synonym `static_qr_code_id` — use them to find the order (see [Invoices → Payment link and printed QR](invoices.md#payment-link-and-printed-qr)). There are no QR fields (`is_qr_token`, `qr_token_url`, `qr_image_url`) in this event — they are in `GET /invoices/{id}`.
+> **Note:** Fields `subtotal`, `discount_sum`, and `discount_percentage` appear only when the invoice has discounts applied. Every event carries an `is_sandbox` field at the root of the signed body: it shows whether the event's object was created in the sandbox; the nested `is_sandbox` (here, in `invoice`) matches it. The root `is_sandbox` describes the event's object, not the organization's current mode: your system knows its own mode. How to handle sandbox events in production mode is covered in "Response Requirements". Fields `kaspi_source_type` and `kaspi_sale_type` are gated by Kaspi returning a value (treat them as nullable). Next to `client_phone` comes `phone` — the same number under its REST name. For a payment attempt made via a payment link (static QR), `invoice` carries `static_qr_id` and its synonym `static_qr_code_id` — use them to find the order (see [Invoices and payment links → Payment link](invoices.md#payment-link-static-qr)). There are no QR fields (`is_qr_token`, `qr_token_url`, `qr_image_url`) in this event — they are in `GET /invoices/{id}`.
 
 #### Invoice not processed (status: error)
 
@@ -164,7 +164,7 @@ Sent when an invoice status changes.
 | `invoice.subtotal` / `discount_sum` / `discount_percentage` | string \| null | Only for invoices with a cart/discount (`subtotal` and `discount_sum` come together). |
 | `invoice.kaspi_source_type` | string \| null | Customer funding source: `GOLD`, `RED`, `LOAN`, `BUSINESSACCOUNT`, `BANKINTEGRATIONACCOUNT`. Gated by Kaspi returning a value; the list may grow. |
 | `invoice.kaspi_sale_type` | string \| null | How the invoice was accepted: `Remote`, `QR`, `Restaurant`, `Static`. Gated by Kaspi returning a value; the list may grow. |
-| `invoice.static_qr_id` / `static_qr_code_id` | integer | The payment link or printed sheet this invoice is an attempt of. Only on such invoices. |
+| `invoice.static_qr_id` / `static_qr_code_id` | integer | The payment link (static QR) this invoice is an attempt of. Only on such invoices. |
 | `invoice.phone` | string \| null | Synonym of `client_phone` (the REST name). |
 
 ### invoice.qr_scanned
@@ -201,7 +201,7 @@ QR invoices only. Sent when the customer has scanned the QR and reached the paym
 | `invoice.kaspi_invoice_id` | string \| null | Invoice ID in Kaspi. |
 | `invoice.client_name` / `client_phone` | null | At the scan stage the customer details are not yet known. |
 
-> Use the event as a "customer started paying" signal (e.g. update the till UI). Do not treat the invoice as paid — wait for `paid`. The event is transient and may not arrive if the customer pays instantly.
+> Use the event as a "customer started paying" signal (e.g. update the till UI). Do not treat the invoice as paid — wait for `paid`. The event is transient and may not arrive if the customer pays right away.
 
 ### invoice.refunded
 
@@ -277,7 +277,7 @@ Sent when an invoice refund either succeeds (`completed`) or fails (`failed`).
 |-------|------|-------------|
 | `refund.status` | string | `pending` / `processing` / `completed` / `failed`. The webhook arrives on both `completed` and `failed`. |
 | `refund.kaspi_refund_id` | string \| null | Refund ID in Kaspi; `null` on failure. |
-| `refund.error_code` | string \| null | Only at `status=failed`. `refund_requires_buyer_confirmation` and `refund_rejected_by_kaspi` signal the fallback: issue a link to the buyer with this refund's `source_refund_id` (see [Refunds](refunds.md#fallback-a-link-to-the-buyer)). There is no `error_message` in the webhook by design — read the text in `GET /invoices/{id}/refunds` or resolve the code via the catalog. |
+| `refund.error_code` | string \| null | Only at `status=failed`. `refund_requires_buyer_confirmation` and `refund_rejected_by_kaspi` mean Kaspi asks for the buyer's confirmation: the next step is a buyer link with this refund's `source_refund_id` (see [Refunds](refunds.md#buyer-link-when-kaspi-asks-for-confirmation)). There is no `error_message` in the webhook by design — read the text in `GET /invoices/{id}/refunds` or resolve the code via the catalog. |
 | `refund.items` | array \| null | Refund line items (only for itemized refunds): `catalog_item_id`, `name`, `price`, `count`, `amount`. |
 | `invoice.available_for_refund` | number | Amount still available for refund. Comes as a number (float), unlike `amount` and `total_refunded` (strings). |
 | `invoice.status` | string | Invoice status after the refund. A full refund does **not** change the status (stays `paid` — or `partially_refunded` if there was an earlier partial one) + `is_fully_refunded=true`; the first partial refund moves it to `partially_refunded` (and an `invoice.status_changed` is also sent). |
@@ -619,7 +619,7 @@ Sent when the merchant skips a subscription period without payment — via `POST
 
 Extra fields in the payload root: `billing_period_start` and `billing_period_end` — boundaries of the skipped period, and `cancelled_invoice_id` — the period's invoice whose cancellation the skip requested (`null` if no invoice had been issued yet). The subscription stays active and the next period is invoiced on schedule; in the payment history the period has status `skipped`.
 
-The outcome of the invoice cancellation arrives in a separate `invoice.status_changed`. If Kaspi does not accept the cancellation, the invoice returns to `pending` without a webhook and stays available to the buyer. If the buyer pays that invoice, the period counts as paid: `subscription.payment_succeeded` arrives with `invoice_id` equal to `cancelled_invoice_id`. The events may arrive in any order — the period ends up `paid`. If the buyer has already settled with you another way, refund the extra payment yourself via `POST /invoices/{id}/refund`.
+The outcome of the invoice cancellation arrives in a separate `invoice.status_changed`. If the cancellation is not carried out, the invoice returns to `pending` and stays available to the buyer: an `invoice.status_changed` with status `pending` arrives — it is a new transition, not a duplicate, do not drop it. If the buyer pays that invoice, the period counts as paid: `subscription.payment_succeeded` arrives with `invoice_id` equal to `cancelled_invoice_id`. The events may arrive in any order — the period ends up `paid`. If the buyer has already settled with you another way, refund the extra payment yourself via `POST /invoices/{id}/refund`.
 
 Deduplicate on `(event, subscription.id, billing_period_start)`: a skipped period may have no invoice.
 
@@ -696,9 +696,9 @@ This section lists the events that make ApiPay send a webhook, and in which stat
 | `invoice.status_changed` | `paid` | The invoice was paid. May arrive even **after** `cancelled`/`expired` — a last-second payment wins the race (see "Status transitions"). |
 | `invoice.status_changed` | `cancelled` | The invoice was cancelled: by the client (minimized/closed the app), by you via the API, or by the cashier. A new QR on the same till does **not** cancel the old one. |
 | `invoice.status_changed` | `expired` | The invoice expired: phone invoices — 24 hours in Kaspi; QR — minutes, only once Kaspi returns the terminal (not on a local timer). |
-| `invoice.status_changed` | `error` | A technical error — the invoice is finalized, the system no longer retries it. The reason is in `error_code`/`error_message` (see "Response scenarios"). |
+| `invoice.status_changed` | `error` | The invoice was not processed: the system itself will not send this invoice to Kaspi again. The reason is in `error_code`/`error_message`. Whether the outcome is final depends on the code: with an unconfirmed outcome the invoice may still move to `pending` or `paid` — see "Response scenarios". |
 | `invoice.status_changed` | `partially_refunded` | The first partial refund on the invoice (in addition to `invoice.refunded`). Subsequent partial refunds don't change the status. |
-| `invoice.refunded` | `completed` | The refund went through. Includes refunds made by the cashier in the Kaspi app (imported automatically). |
+| `invoice.refunded` | `completed` | The refund went through. Includes refunds made by the cashier in the Kaspi Pay app (imported automatically) and «Отмена покупки» (purchase cancellation) there, with limits — see [Refunds](refunds.md#purchase-cancellation-in-the-kaspi-pay-app). |
 | `invoice.refunded` | `failed` | The refund failed (`refund.error_code`). The system does **not** retry. On `refund_requires_buyer_confirmation` and `refund_rejected_by_kaspi`, issue a link to the buyer with `source_refund_id`; with `hold_for_buyer_confirmation: true` the invoice is held for this refund. |
 | `receipt.issued` | — | A fiscal receipt was issued in Kaspi OFD (after `POST /receipts`). Details in `fpd`/`operation_id`/`link`. Equivalent to polling `GET /receipts/{id}`. May arrive again. |
 | `receipt.failed` | — | The receipt was not issued (`receipt.error_code`). No fiscal document was created — retry with the same `client_operation_id` (for `shift_closed`, first open the shift in Kaspi Pos; for `receipt_ofd_token_revoked`, re-link the OFD). |
@@ -709,7 +709,7 @@ This section lists the events that make ApiPay send a webhook, and in which stat
 | `subscription.expired` | — | Billing is stopped: either the grace period ended or the `total_cycles` charges were used up — in the latter case the payload root carries `reason: total_cycles_reached`, `cycles_paid` and `total_cycles`. A subscription that expired after the grace period can be resumed (`POST /subscriptions/{id}/resume`); after `total_cycles`, only a new subscription. |
 | `subscription.paused` | — | The subscription was paused. No invoices are issued. |
 | `subscription.resumed` | — | The subscription was resumed; `next_billing_at` is recalculated from the moment of resumption. |
-| `subscription.period_skipped` | — | The merchant skipped a period without payment. The subscription stays active; the payload root carries `billing_period_start`, `billing_period_end`, `cancelled_invoice_id`. If the period's invoice had been issued, ApiPay requested its cancellation: the outcome arrives in `invoice.status_changed`, and if Kaspi does not accept the cancellation, no webhook is sent and the invoice stays `pending`. |
+| `subscription.period_skipped` | — | The merchant skipped a period without payment. The subscription stays active; the payload root carries `billing_period_start`, `billing_period_end`, `cancelled_invoice_id`. If the period's invoice had been issued, ApiPay requested its cancellation: the outcome arrives in `invoice.status_changed`, and if the cancellation is not carried out, an `invoice.status_changed` with status `pending` arrives: the invoice stays available to the buyer. |
 | `subscription.cancelled` | — | The subscription was cancelled irreversibly: by your request or by an explicit refusal from the payer in Kaspi — in the latter case the payload root carries `reason: payer_refused` and `invoice_id`. For a subscription with `bill_until_paid: true` also on `client_not_found`: `reason: payer_error`, `invoice_id`, `error_code`. |
 | `webhook.test` | — | A manual test from the dashboard. A dummy invoice with `status=test` — just ignore it. |
 
@@ -726,6 +726,7 @@ ApiPay does not generate repeated events for the same status: consecutive duplic
 | `pending` | `paid` / `cancelled` / `expired` / `error` | the normal lifecycle |
 | `cancelled` / `expired` | `paid` | a last-second payment wins the race — handle it as "money received": ship the order or issue a refund. This is not a bug. |
 | `error` | `pending` | reconciliation: the invoice actually did get created in Kaspi — follow the latest status. If you have already issued a new invoice for the order, cancel one of the two, otherwise the buyer can pay both |
+| `error` | `paid` | the invoice did reach Kaspi and the buyer paid it — handle it as "money received": ship the order or issue a refund |
 | `paid` | `partially_refunded` | the first partial refund |
 
 **Never happen:**
@@ -734,29 +735,33 @@ ApiPay does not generate repeated events for the same status: consecutive duplic
 |------------|---------|
 | terminal → `pending` | except `error → pending` (reconciliation) |
 | `paid → error` | suppressed as an incident |
-| `error → paid` | impossible |
 
-**No webhook:** a 202 response to a cancellation moves the invoice to `cancelling` **without** a webhook; if Kaspi refuses the cancellation (usually the invoice is already paid) the invoice quietly returns to `pending`, and the real status (usually `paid`) is delivered by sync within minutes. After a 202, don't treat the invoice as cancelled — wait for the webhook.
+**No webhook:** a 202 response to a cancellation moves the invoice to `cancelling` **without** a webhook. If the cancellation is not carried out (Kaspi refused, did not confirm, or the request never reached it), the invoice returns to `pending` and an `invoice.status_changed` webhook with status `pending` arrives. It is a new transition, not a duplicate of the earlier `pending`: do not drop it — the invoice can be paid again; repeat the cancellation if needed. If Kaspi answered that the invoice is already paid, `paid` follows. So that deduplication by `(invoice.id, invoice.status)` does not swallow this `pending`, remove the invoice's `pending` key from your processed-events table when the cancellation answers `202`. After a 202, don't treat the invoice as cancelled — wait for the outcome in a webhook or in polling `GET /invoices/{id}`.
 
 ## Response scenarios
 
-When a webhook brings `status=error` (invoice) or `status=failed` (refund), the operation is finalized: the system has already exhausted its own retries and will **not** repeat it. "Retry" always means "create a new operation". While an invoice is in `processing`, the system retries on its own and you should not intervene (a legitimate backlog can keep an invoice in `processing` for over an hour under Kaspi throttling).
+When a webhook brings `status=failed` (refund), the operation is finalized: "retry" means "create a new operation". `status=error` (invoice) means the system itself will not send this invoice to Kaspi again. Whether the outcome is final depends on whether the request could have reached Kaspi:
+
+- **Final** — Kaspi refused or the request was not sent: for example, `client_not_found`, `kaspi_throttled`, `kaspi_session_unavailable`, `organization_not_configured`, `amount_must_be_whole_tenge`. To bill again, create a new invoice.
+- **Not final** — the outcome of the request was not confirmed (typically `unknown_error`, `network_unavailable`, `session_transient`, `kaspi_error`) or the invoice already carries `kaspi_invoice_id`. Kaspi may hold this invoice, sync keeps checking it, and it may still move to `pending` (waiting for payment again — do not re-bill it) or `paid` (money received). A new invoice issued right away can be paid on top of the old one — a double payment. Re-bill after 24 hours without `pending` or `paid` on the earlier invoice, or be ready to refund the second payment.
+
+While an invoice is in `processing`, the system retries on its own and you should not intervene (a legitimate backlog can keep an invoice in `processing` for over an hour under Kaspi throttling).
 
 | Error code | What happened | What the system does | What you should do |
 |-----------|---------------|----------------------|--------------------|
 | `client_not_found` | The phone number is not registered in Kaspi | Finalizes the invoice immediately, no retries | Ask the customer for another number and create a new invoice |
-| `network_unavailable` | The network/Kaspi was unavailable | Retried on its own; the webhook means retries are exhausted | Create a new invoice/refund in 1–2 minutes |
-| `session_transient` | A transient cashier session glitch | Invalidated the session automatically and retried | Create a new invoice later; if it recurs — reconnect the cashier in the dashboard |
+| `network_unavailable` | The network/Kaspi was unavailable | Retried on its own; the webhook means retries are exhausted | Invoice: the outcome is not confirmed — the earlier invoice may still arrive as `pending` or `paid`; a new one only after 24 hours without them, or be ready to refund the second payment. Refund `failed` — a new refund with a new `Idempotency-Key` in 1–2 minutes. On `POST /invoices/qr` this code comes synchronously (`503`, the invoice was not created) — retry after `Retry-After` |
+| `session_transient` | A transient cashier session glitch | Invalidated the session automatically and retried | The outcome is not confirmed — the earlier invoice may still arrive as `pending` or `paid`; a new one only after 24 hours without them, or be ready to refund the second payment. If it recurs — reconnect the cashier in the dashboard |
 | `kaspi_throttled` | Kaspi rate-limited the till's requests | Spreads that till's invoices out over time and retries; the webhook = finalization | While the invoice is in `processing` — nothing. After `error` — a new invoice in 2–3 minutes; reduce your invoice creation rate |
 | `organization_not_configured` | No Kaspi cashier is connected to the organization | Finalizes immediately | Connect a cashier: dashboard → Settings → Kaspi Authorization |
 | `invoice_already_paid` | An attempt to cancel an already-paid invoice | Stopped the cancellation; the money is received | Don't cancel; to return the money, create a refund |
 | `invoice_already_cancelled` | The invoice is already cancelled | — | Nothing: the desired state is already reached |
 | `invoice_not_found_in_kaspi` | Kaspi could not find the invoice during cancellation | Finalizes `error` | Contact support |
-| `refund_window_expired` | Kaspi rejected the refund: the refund window may have expired, or the refund was already made | Refund `failed`, no retries | Don't repeat; notify the customer or contact support |
+| `refund_window_expired` | Kaspi rejected the refund: the refund window may have expired (a refund is possible within a year after payment), or the refund was already made | Refund `failed`, no retries | Don't repeat; notify the customer or contact support |
 | `qr_render_failed` | The QR image could not be rendered | The invoice is finalized in `error` (both a 500 response and a webhook) | Retry `POST /invoices/qr` — a new invoice is created |
-| `kaspi_session_invalid` | The cashier session expired while creating the QR | The invoice is finalized in `error`; the session is invalidated | Retry later; if it recurs — reconnect the cashier |
-| `kaspi_error` | An unclassified Kaspi error | Depends on the cause; for QR — invoice `error` + webhook | Read `message`/`error_message`; retry or contact support |
-| `unknown_error` | An unexpected error (including all creation attempts exhausted) | Finalized after all retries | Create a new invoice; if it recurs — support |
+| `kaspi_session_invalid` | The cashier session expired while creating the QR | The invoice is finalized in `error`; the session is invalidated | Retry later; if it recurs — reconnect the cashier; if that does not help — contact support |
+| `kaspi_error` | An unclassified Kaspi error | Depends on the cause; for QR — invoice `error` + webhook | Read `message`/`error_message`. The outcome is not confirmed — the earlier invoice may still arrive as `pending` or `paid`: re-bill only if you are ready to refund the second payment; if it recurs — support |
+| `unknown_error` | An unexpected error (including all creation attempts exhausted) | Finalized after all retries | The outcome is not confirmed — the earlier invoice may still arrive as `pending` or `paid`; a new one only after 24 hours without them, or be ready to refund the second payment. If it recurs — support |
 
 **Scenarios without an `error_code`:**
 
@@ -860,7 +865,7 @@ Client-side deduplication is **mandatory**: a retry after a partial delivery to 
 - `(event, operation.id)` — for `cashbox.*`
 - `(event, subscription.id, invoice_id)` — for subscription events. A root `invoice_id` is present only in `subscription.payment_succeeded`, `subscription.payment_failed` and `subscription.cancelled` with `reason` `payer_refused` or `payer_error`; `subscription.period_skipped` has none — the key is `(event, subscription.id, billing_period_start)`
 
-If you deduplicate by `invoice.id` alone, you will lose the `paid → partially_refunded` transition. And do not close an order for good on `cancelled` or `expired`: `cancelled → paid` and `expired → paid` are legitimate.
+If you deduplicate by `invoice.id` alone, you will lose the `paid → partially_refunded` transition. And do not close an order for good on `cancelled`, `expired` or `error`: `cancelled → paid`, `expired → paid` and `error → paid` are possible.
 
 ## Security Best Practices
 

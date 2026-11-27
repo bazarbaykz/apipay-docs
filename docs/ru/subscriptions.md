@@ -285,7 +285,7 @@ curl -X POST https://api.apipay.kz/api/v1/subscriptions/1/skip-period \
 
 ### Что происходит со счётом периода
 
-Если счёт за период уже выставлен (`kind: live_invoice`), ApiPay отправляет его отмену в Kaspi — так же, как `POST /invoices/{id}/cancel`. Итог приходит вебхуком `invoice.status_changed` (`cancelled` или `error`). Kaspi может отмену не принять: тогда счёт вернётся в `pending` без отдельного вебхука и останется доступен покупателю. `subscription.payment_failed` по этому счёту не придёт.
+Если счёт за период уже выставлен (`kind: live_invoice`), ApiPay отправляет его отмену в Kaspi — так же, как `POST /invoices/{id}/cancel`. Итог приходит вебхуком `invoice.status_changed` (`cancelled` или `error`). Если отмену не исполнят, счёт вернётся в `pending` и останется доступен покупателю: придёт `invoice.status_changed` со статусом `pending` — это новый переход, а не дубль. `subscription.payment_failed` по этому счёту не придёт.
 
 Если покупатель всё же оплатит этот счёт — до отмены или после отказа Kaspi в ней, — период засчитывается оплаченным. Строка в истории платежей станет `paid`, придёт `subscription.payment_succeeded` с `invoice_id`, равным `cancelled_invoice_id` из `subscription.period_skipped`. События могут прийти в любом порядке — итог периода `paid`.
 

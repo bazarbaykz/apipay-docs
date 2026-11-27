@@ -51,7 +51,7 @@ curl https://api.apipay.kz/api/v1/invoices/124 \
 
 An invoice is created with the status `processing`, which means "accepted and waiting to be sent to Kaspi", not "paid". It then moves on by itself to `pending` (the customer has been notified) and after that to `paid`, `expired` or `cancelled`. The full list is in [Invoice Statuses](../invoices.md#invoice-statuses).
 
-The better way to learn about payment is the `invoice.status_changed` webhook rather than polling `GET /invoices/{id}` in a loop: the webhook arrives right after the status changes, while polling burns your request limit and still lags behind. Keep polling as a fallback, for example if a webhook does not arrive or you have not set up a receiver yet. Setting one up and verifying the signature is covered in [Webhooks](../webhooks.md).
+Learn about payment by polling `GET /invoices/{id}` from your own server — it is the basis and the safety net: while an invoice is waiting for payment — every 3–5 seconds; keep reconciling closed invoices for another 24 hours, because a late `paid` is possible. `GET /invoices/{id}` has its own limit — 1000 requests a minute instead of the general 200. The `invoice.status_changed` webhook speeds up the notification, but do not drop polling when you have one: webhook delivery is not guaranteed. Setting one up and verifying the signature is covered in [Webhooks](../webhooks.md).
 
 ## Cash register: shift report
 
